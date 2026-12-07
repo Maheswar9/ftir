@@ -65,56 +65,75 @@ def _apply_limits(ax, xlim=None, ylim=None):
         ax.set_ylim(bottom=None if ylim[0] is None else float(ylim[0]), top=None if ylim[1] is None else float(ylim[1]))
 
 
-def _mark_peaks(ax, items, t):
-    """Boxed labels above the axes ('P<n> · name' over '<centre> cm-1') joined to the curve by a dotted line.
-    items = [(number, name, centre, y_on_curve, colour)]. Rows are chosen from the measured box widths so that
-    labels never overlap (call after the layout and axis limits are final). Returns the label height in points.
+def _stack_boxes(cx, w, h, base, gap_x, gap_y):
+    """Vertical placement of label boxes that stay centred on their peaks (cx, w in px; h, base, gap_y in pt).
+    Each box is lifted just above the boxes it would touch horizontally, so every box gets its own height.
+    Boxes that cover fewer neighbouring peak centres are placed first (lower), so a leader rarely runs
+    behind another box. Returns the bottom (pt above the axes) of each box."""
+    n = len(cx)
+    covers = [sum(1 for j in range(n) if j != i and abs(cx[j] - cx[i]) < w[i] / 2) for i in range(n)]
+    order = sorted(range(n), key=lambda i: (covers[i], h[i], cx[i]))
+    bottom, placed = [0.0] * n, []
+    for i in order:
+        lo, hi = cx[i] - w[i] / 2, cx[i] + w[i] / 2
+        y = base
+        clash = True
+        while clash:                                   # lowest level free over this box's width
+            clash = False
+            for j in placed:
+                if lo < cx[j] + w[j] / 2 + gap_x and hi > cx[j] - w[j] / 2 - gap_x \
+                        and y < bottom[j] + h[j] + gap_y and y + h[i] + gap_y > bottom[j]:
+                    y = bottom[j] + h[j] + gap_y
+                    clash = True
+        bottom[i] = y
+        placed.append(i)
+    return bottom
 
-    Each row is as tall as its tallest *measured* box, and labels are offset in points from the top of the axes
-    (not in axes fractions), so later changes to the axes height (subplots_adjust) cannot push rows together."""
+
+def _mark_peaks(ax, items, t):
+    """Boxed labels above the axes ('P<n> · name' over '<centre> cm-1'), each centred over its peak and joined
+    to it by a straight dotted leader. items = [(number, name, centre, y_on_curve, colour)].
+    Call after the layout and axis limits are final. Returns the height of the label stack in points.
+
+    Every box is measured and lifted only as far as needed to clear the boxes beside it, so box heights vary
+    with the number of lines in each label and boxes never overlap, however many peaks there are. Positions
+    are offset in points from the top of the axes, so later changes to the axes height cannot squash them."""
     import textwrap
     from matplotlib.transforms import ScaledTranslation
     fig = ax.figure
-    base_pt, gap_pt, hgap_px = 6.0, 5.0, 6.0          # first-row lift, vertical gap between rows, horizontal gap
+    base_pt, gap_y, gap_x = 6.0, 4.0, 4.0              # lift of the lowest boxes, vertical / horizontal clearance
 
     def _at(dy_pt):                                    # x in data, y = top of axes + dy points
         return ax.get_xaxis_transform() + ScaledTranslation(0, dy_pt / 72.0, fig.dpi_scale_trans)
 
-    made = []
-    for n, name, cx, yy, col in sorted(items, key=lambda m: m[2]):
+    if not items:
+        return 0.0
+    boxes = []
+    for n, name, cx, yy, col in items:
         label = "\n".join(textwrap.wrap(f"P{int(n)} · {name}", 22) or [""]) + f"\n{cx:.0f} cm$^{{-1}}$"
-        ann = ax.annotate(label, xy=(cx, yy), xycoords="data", xytext=(cx, 1.0), textcoords=_at(base_pt),
-                          ha="center", va="bottom", fontsize=9, fontweight="bold", color=t["fg"], annotation_clip=False,
-                          zorder=6, bbox=dict(boxstyle="round,pad=0.25", fc=t["box"], ec=col, lw=1.2),
-                          arrowprops=dict(arrowstyle="-", color=col, lw=1, ls=":"))
+        ann = ax.annotate(label, xy=(cx, 1.0), xycoords=_at(base_pt), ha="center", va="bottom", fontsize=9,
+                          fontweight="bold", color=t["fg"], annotation_clip=False, zorder=6,
+                          bbox=dict(boxstyle="round,pad=0.25", fc=t["box"], ec=col, lw=1.2))
         ann.set_clip_on(False)
         ax.plot([cx], [yy], "o", color=col, mec=t["fg"], ms=6, zorder=5)
-        made.append(ann)
-    if not made:
-        return 0.0
+        boxes.append((ann, float(cx), float(yy), col))
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()
     px2pt = 72.0 / fig.dpi
-    ext = [(ann.get_bbox_patch().get_window_extent(rend), ann) for ann in made]
-    rows_end, rows_h, placed = [], [], []              # per row: right edge (px) of last box, tallest box (pt)
-    for bb, ann in sorted(ext, key=lambda e: e[0].x0):
-        r = 0
-        while r < len(rows_end) and bb.x0 < rows_end[r] + hgap_px:
-            r += 1
-        if r == len(rows_end):
-            rows_end.append(-float("inf"))
-            rows_h.append(0.0)
-        rows_end[r] = bb.x1
-        rows_h[r] = max(rows_h[r], bb.height * px2pt)
-        placed.append((ann, r))
-    # bottom of row r = base + sum of the heights of the rows below it + gaps
-    bottoms = [base_pt]
-    for h in rows_h[:-1]:
-        bottoms.append(bottoms[-1] + h + gap_pt)
-    for ann, r in placed:
-        ann.set_position((ann.xyann[0], 1.0))
-        ann.set_anncoords(_at(bottoms[r]))
-    return bottoms[-1] + rows_h[-1] + 4.0
+    cxs, ws, hs, drops = [], [], [], []
+    for ann, cx, _, _ in boxes:
+        bb = ann.get_bbox_patch().get_window_extent(rend)
+        cxs.append(ax.transData.transform((cx, 0))[0])
+        ws.append(bb.width)
+        hs.append(bb.height * px2pt)
+        drops.append((ann.get_window_extent(rend).y0 - bb.y0) * px2pt)   # border hangs below the text anchor
+    bottoms = _stack_boxes(cxs, ws, hs, base_pt, gap_x, gap_y)
+    for (ann, cx, yy, col), b, d in zip(boxes, bottoms, drops):
+        ann.set_position((cx, 1.0))
+        ann.set_anncoords(_at(b + d))                  # box border bottom sits exactly at b
+        ax.annotate("", xy=(cx, yy), xycoords="data", xytext=(cx, 1.0), textcoords=_at(b), annotation_clip=False,
+                    zorder=4, arrowprops=dict(arrowstyle="-", color=col, lw=1, ls=":", shrinkA=0, shrinkB=0))
+    return max(b + h for b, h in zip(bottoms, hs)) + 4.0
 
 
 def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool = True,
