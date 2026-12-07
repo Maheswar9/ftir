@@ -68,39 +68,53 @@ def _apply_limits(ax, xlim=None, ylim=None):
 def _mark_peaks(ax, items, t):
     """Boxed labels above the axes ('P<n> · name' over '<centre> cm-1') joined to the curve by a dotted line.
     items = [(number, name, centre, y_on_curve, colour)]. Rows are chosen from the measured box widths so that
-    labels never overlap (call after the layout and axis limits are final). Returns the label height in points."""
+    labels never overlap (call after the layout and axis limits are final). Returns the label height in points.
+
+    Each row is as tall as its tallest *measured* box, and labels are offset in points from the top of the axes
+    (not in axes fractions), so later changes to the axes height (subplots_adjust) cannot push rows together."""
     import textwrap
+    from matplotlib.transforms import ScaledTranslation
     fig = ax.figure
-    fig.canvas.draw()
-    rend = fig.canvas.get_renderer()
-    ax_h = ax.get_window_extent().height * 72.0 / fig.dpi
+    base_pt, gap_pt, hgap_px = 6.0, 5.0, 6.0          # first-row lift, vertical gap between rows, horizontal gap
+
+    def _at(dy_pt):                                    # x in data, y = top of axes + dy points
+        return ax.get_xaxis_transform() + ScaledTranslation(0, dy_pt / 72.0, fig.dpi_scale_trans)
+
     made = []
     for n, name, cx, yy, col in sorted(items, key=lambda m: m[2]):
-        label = "\n".join(textwrap.wrap(f"P{int(n)} · {name}", 26) or [""]) + f"\n{cx:.0f} cm$^{{-1}}$"
-        ann = ax.annotate(label, xy=(cx, yy), xycoords="data", xytext=(cx, 1.03), textcoords=("data", "axes fraction"),
+        label = "\n".join(textwrap.wrap(f"P{int(n)} · {name}", 22) or [""]) + f"\n{cx:.0f} cm$^{{-1}}$"
+        ann = ax.annotate(label, xy=(cx, yy), xycoords="data", xytext=(cx, 1.0), textcoords=_at(base_pt),
                           ha="center", va="bottom", fontsize=9, fontweight="bold", color=t["fg"], annotation_clip=False,
                           zorder=6, bbox=dict(boxstyle="round,pad=0.25", fc=t["box"], ec=col, lw=1.2),
                           arrowprops=dict(arrowstyle="-", color=col, lw=1, ls=":"))
         ann.set_clip_on(False)
         ax.plot([cx], [yy], "o", color=col, mec=t["fg"], ms=6, zorder=5)
-        made.append((ann, label.count("\n") + 1))
+        made.append(ann)
+    if not made:
+        return 0.0
     fig.canvas.draw()
-    rows_end, placed = [], []                       # right edge (px) of the last label in each row
-    max_h = 0.0
-    ext = [(ann.get_bbox_patch().get_window_extent(rend), ann, nl) for ann, nl in made]
-    for bb, ann, nlines in sorted(ext, key=lambda e: e[0].x0):
+    rend = fig.canvas.get_renderer()
+    px2pt = 72.0 / fig.dpi
+    ext = [(ann.get_bbox_patch().get_window_extent(rend), ann) for ann in made]
+    rows_end, rows_h, placed = [], [], []              # per row: right edge (px) of last box, tallest box (pt)
+    for bb, ann in sorted(ext, key=lambda e: e[0].x0):
         r = 0
-        while r < len(rows_end) and bb.x0 < rows_end[r] + 6:
+        while r < len(rows_end) and bb.x0 < rows_end[r] + hgap_px:
             r += 1
         if r == len(rows_end):
-            rows_end.append(0)
+            rows_end.append(-float("inf"))
+            rows_h.append(0.0)
         rows_end[r] = bb.x1
-        placed.append((ann, r, nlines))
-    line_pt = 9 * 1.25
-    row_h = max(n for _, _, n in placed) * line_pt + 12 if placed else 0
-    for ann, r, _ in placed:
-        ann.set_position((ann.xyann[0], 1.03 + r * row_h / ax_h))
-    return (len(rows_end) * row_h + 8) if placed else 0.0
+        rows_h[r] = max(rows_h[r], bb.height * px2pt)
+        placed.append((ann, r))
+    # bottom of row r = base + sum of the heights of the rows below it + gaps
+    bottoms = [base_pt]
+    for h in rows_h[:-1]:
+        bottoms.append(bottoms[-1] + h + gap_pt)
+    for ann, r in placed:
+        ann.set_position((ann.xyann[0], 1.0))
+        ann.set_anncoords(_at(bottoms[r]))
+    return bottoms[-1] + rows_h[-1] + 4.0
 
 
 def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool = True,
@@ -151,9 +165,15 @@ def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool =
                   float(fit.components[i][abs(fit.x - rows.at[i, "center_cm-1"]).argmin()]),
                   comp_cols[i % len(comp_cols)]) for i in chosen]
         need = _mark_peaks(ax, items, t)
-        fh = fig.get_size_inches()[1] * 72
         ax.set_title(ax.get_title(), pad=need + 8)
-        fig.subplots_adjust(top=min(0.9, 1 - (need + 40) / fh))
+        # grow the figure by the label stack so the plot area keeps its height, keeping the bottom margin in inches
+        w_in, h_in = fig.get_size_inches()
+        sp = fig.subplotpars
+        bottom_in, top_gap_in = sp.bottom * h_in, (1 - sp.top) * h_in
+        extra_in = max(0.0, (need + 40) / 72.0 - top_gap_in)
+        new_h = h_in + extra_in
+        fig.set_size_inches(w_in, new_h)
+        fig.subplots_adjust(bottom=bottom_in / new_h, top=1 - max(top_gap_in, (need + 40) / 72.0) / new_h)
     return fig
 
 
