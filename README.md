@@ -23,7 +23,16 @@ Methodology follows Kim et al., *Thin Solid Films* 675 (2019) 109–114 (peak as
 
 Peak table (editable literature table) → **Results** (summary cards, fitted components, bond density, plain-language
 interpretation, ZIP download of everything) → detail tabs (Fit plot with per-curve checkboxes, Pre-processing, Model selection)
-plus a **Help & Guide** tab. A welcome pop-up appears on first visit and a "Spectrum loaded" pop-up after each upload.
+plus a **Compare spectra** tab and a **Help & Guide** tab.
+
+- **Legend** (Fit plot → *Legend*): outside right / below / any inside corner / custom position (sliders) / hidden,
+  with columns and font size — for fits with many peaks.
+- **Baseline-corrected spectrum** (Pre-processing tab): PNG of the corrected view range, a 2-column TXT that loads
+  back into the app, and a CSV with raw / smoothed / baseline / corrected. All three are also in the results ZIP.
+- **Compare spectra**: upload several files and plot them overlaid or stacked (as uploaded, smoothed or
+  baseline-corrected with the sidebar method; optional normalisation). Downloads: PNG, long-format CSV, ZIP.
+- **Save location** (sidebar → *6 · Downloads*): *Choose folder each time* turns every download button into a
+  Save-as dialog (Chrome / Edge; other browsers fall back to the Downloads folder). A welcome pop-up appears on first visit and a "Spectrum loaded" pop-up after each upload.
 
 ## Install & run
 

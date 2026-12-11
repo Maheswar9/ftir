@@ -49,6 +49,50 @@ def _legend(ax, t, **kw):
             txt.set_color(t["fg"])
 
 
+LEGEND_POSITIONS = {
+    "right": "Outside, right", "below": "Outside, below the plot", "best": "Inside, best free spot",
+    "upper right": "Inside, top right", "upper left": "Inside, top left", "lower right": "Inside, bottom right",
+    "lower left": "Inside, bottom left", "center right": "Inside, middle right", "upper center": "Inside, top middle",
+    "custom": "Custom position (sliders)", "hidden": "Hidden",
+}
+
+
+def _place_legend(ax, t, opts=None):
+    """Legend placed from user options: {'pos', 'ncol' (0 = auto), 'size', 'frame', 'x', 'y'}.
+    'custom' puts the legend's top-left corner at (x, y) in axes fractions (0..1 = inside the plot)."""
+    import math
+    o = {"pos": "right", "ncol": 0, "size": 8.0, "frame": None, "x": 1.02, "y": 1.0, **(opts or {})}
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles or o["pos"] == "hidden":
+        return None
+    n = len(handles)
+    pos = o["pos"] if o["pos"] in LEGEND_POSITIONS else "right"
+    if pos == "right":
+        kw = dict(loc="center left", bbox_to_anchor=(1.01, 0.5))
+        auto = max(1, math.ceil(n / 14))
+    elif pos == "below":
+        kw = dict(loc="upper center", bbox_to_anchor=(0.5, -0.13))
+        auto = min(n, 3)
+    elif pos == "custom":
+        kw = dict(loc="upper left", bbox_to_anchor=(float(o["x"]), float(o["y"])))
+        auto = 1
+    else:
+        kw = dict(loc=pos)
+        auto = max(1, math.ceil(n / 10))
+    ncol = int(o["ncol"]) if o["ncol"] else auto
+    frame = o["frame"] if o["frame"] is not None else pos not in ("right", "below")
+    leg = ax.legend(handles, labels, fontsize=float(o["size"]), ncol=ncol, frameon=bool(frame),
+                    columnspacing=1.2, handlelength=2.2, **kw)
+    if frame:
+        leg.get_frame().set_facecolor(t["bg"])
+        leg.get_frame().set_edgecolor(t["spine"])
+        leg.get_frame().set_alpha(0.9)
+    for txt in leg.get_texts():
+        txt.set_color(t["fg"])
+    leg.set_zorder(7)
+    return leg
+
+
 def _shade(ax, regions, t, label="Anchor regions"):
     for i, (a, b) in enumerate(regions):
         ax.axvspan(min(a, b), max(a, b), color=t["base"], alpha=0.18, lw=0, label=label if i == 0 else None)
@@ -139,11 +183,12 @@ def _mark_peaks(ax, items, t):
 def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool = True,
                show_data: bool = True, show_fit: bool = True, show_components=None,
                show_labels: bool = True, show_selected_sum: bool = False, theme: str = "light",
-               xlim=None, ylim=None, texts=None):
+               xlim=None, ylim=None, texts=None, legend=None):
     """Fit plot with every layer switchable.
 
     show_components: None -> all peaks, otherwise an iterable of peak indices (0-based) to draw.
     show_labels / show_literature apply to the drawn peaks only.
+    legend: placement options for the legend (see _place_legend), default outside right.
     """
     t = _theme(theme)
     comp_cols = t["comps"]
@@ -177,7 +222,7 @@ def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool =
     if texts.get("xlabel"):
         ax.set_xlabel(texts["xlabel"])
     _apply_limits(ax, xlim, ylim)
-    _legend(ax, t, loc="center left", bbox_to_anchor=(1.01, 0.5))
+    _place_legend(ax, t, legend)
     fig.tight_layout()
     if show_labels and chosen:
         items = [(i + 1, rows.at[i, "peak"], float(rows.at[i, "center_cm-1"]),
@@ -381,5 +426,49 @@ def window_preview_figure(x, y, lo, hi, markers=(), theme: str = "dark"):
     ax.set_ylabel("Corrected absorbance")
     _style(fig, ax, t)
     _legend(ax, t, loc="upper left")
+    fig.tight_layout()
+    return fig
+
+
+COMPARE_COLOURS = {
+    "dark": ["#22D3EE", "#FBBF24", "#F472B6", "#34D399", "#A78BFA", "#FB923C", "#60A5FA", "#F87171", "#A3E635",
+             "#E879F9", "#2DD4BF", "#FDE047"],
+    "light": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22",
+              "#17becf", "#1E2761", "#B85042"],
+}
+
+
+def compare_figure(spectra, mode: str = "overlay", offset: float = 0.0, theme: str = "light", legend=None,
+                   xlim=None, ylim=None, texts=None, label_curves: bool = False, line_width: float = 1.4):
+    """Several spectra in one plot. spectra = [(label, x, y)] (already cropped / processed by the caller).
+    mode 'overlay' draws them on one axis; 'stacked' shifts spectrum i up by (n-1-i)*offset so the first one is
+    on top, in the same order as the legend. Returns the figure."""
+    import numpy as np
+    t = _theme(theme)
+    cols = COMPARE_COLOURS.get(theme, COMPARE_COLOURS["light"])
+    fig, ax = plt.subplots(figsize=(10, 4.2 + (0.45 * len(spectra) if mode == "stacked" else 1.3)))
+    n = len(spectra)
+    for i, (lab, x, y) in enumerate(spectra):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        dy = (n - 1 - i) * offset if mode == "stacked" else 0.0
+        col = cols[i % len(cols)]
+        ax.plot(x, y + dy, color=col, lw=line_width, label=str(lab))
+        if mode == "stacked":
+            ax.axhline(dy, color=t["zero"], lw=0.6, ls=":", zorder=0)
+        if label_curves and len(x):
+            j = int(np.argmax(x))                      # high-wavenumber end = left edge of the inverted axis
+            ax.annotate(str(lab), xy=(x[j], y[j] + dy), xytext=(4, 3), textcoords="offset points", ha="left",
+                        va="bottom", fontsize=8, fontweight="bold", color=col, annotation_clip=False)
+    if mode != "stacked":
+        ax.axhline(0, color=t["zero"], lw=0.8, zorder=0)
+    texts = texts or {}
+    ax.set_ylabel(texts.get("ylabel") or ("Absorbance (offset for clarity)" if mode == "stacked" else "Absorbance"))
+    if texts.get("title"):
+        ax.set_title(texts["title"], pad=10)
+    _style(fig, ax, t)
+    if texts.get("xlabel"):
+        ax.set_xlabel(texts["xlabel"])
+    _apply_limits(ax, xlim, ylim)
+    _place_legend(ax, t, legend)
     fig.tight_layout()
     return fig

@@ -342,3 +342,58 @@ def test_custom_titles_and_labels():
     g = processing_figure(out, texts={"title": "PT", "xlabel": "XX", "ylabel_top": "A", "ylabel_bottom": "B"})
     assert g.axes[0].get_ylabel() == "A" and g.axes[1].get_ylabel() == "B" and g.axes[1].get_xlabel() == "XX"
     assert processing_figure(out).axes[1].get_xlabel().startswith("Wavenumber")
+
+
+def _many_peak_fit(n=14):
+    import pandas as pd
+    from ftir_deconv.core import FitResult
+    x = np.linspace(580, 1400, 900)
+    cs = np.linspace(620, 1360, n)
+    comps = [np.exp(-0.5 * ((x - c) / 12) ** 2) for c in cs]
+    y = sum(comps)
+    peaks = pd.DataFrame({"peak": [f"band number {i} long name" for i in range(n)], "center_cm-1": cs,
+                          "literature_cm-1": cs})
+    return FitResult(k=n, x=x, y=y, best_fit=y, components=comps, peaks=peaks, r2=1.0, aic=0, bic=0,
+                     identifiable=True)
+
+
+def test_legend_positions_do_not_cover_the_plot_and_stay_in_the_png():
+    import io
+    from ftir_deconv.plotting import LEGEND_POSITIONS, fit_figure
+    fit = _many_peak_fit()
+    for pos in ("right", "below"):
+        fig = fit_figure(fit, legend={"pos": pos, "ncol": 0})
+        fig.canvas.draw()
+        r = fig.canvas.get_renderer()
+        ax = fig.axes[0]
+        leg, axb = ax.get_legend().get_window_extent(r), ax.get_window_extent(r)
+        assert not leg.overlaps(axb), pos                      # outside legends never sit on the plot
+        if pos == "below":
+            assert leg.y1 < axb.y0 and ax.get_legend()._ncols == 3
+    f = fit_figure(fit, legend={"pos": "hidden"})
+    assert f.axes[0].get_legend() is None
+    f = fit_figure(fit, legend={"pos": "custom", "x": 0.05, "y": 0.95, "ncol": 2, "size": 6})
+    lg = f.axes[0].get_legend()
+    assert lg._ncols == 2 and lg.get_texts()[0].get_fontsize() == 6
+    for pos in LEGEND_POSITIONS:                               # every option renders
+        buf = io.BytesIO()
+        fit_figure(fit, legend={"pos": pos}).savefig(buf, format="png", bbox_inches="tight")
+        assert buf.getbuffer().nbytes > 1000
+    import matplotlib.pyplot as plt
+    plt.close("all")
+
+
+def test_compare_figure_overlay_and_stacked():
+    from ftir_deconv.plotting import compare_figure
+    x = np.linspace(400, 4000, 500)
+    specs = [(f"s{i}", x, np.exp(-0.5 * ((x - 1000 - 100 * i) / 30) ** 2)) for i in range(3)]
+    ov = compare_figure(specs, "overlay")
+    assert len(ov.axes[0].get_lines()) >= 3 and [t.get_text() for t in ov.axes[0].get_legend().get_texts()] == ["s0", "s1", "s2"]
+    st = compare_figure(specs, "stacked", offset=2.0, label_curves=True)
+    data_lines = [l for l in st.axes[0].get_lines() if l.get_label() in ("s0", "s1", "s2")]
+    tops = [l.get_ydata().max() for l in data_lines]
+    assert np.allclose(tops, [5.0, 3.0, 1.0], atol=0.01)       # first spectrum on top, 2 units apart
+    assert st.axes[0].xaxis_inverted()
+    assert {t.get_text() for t in st.axes[0].texts} >= {"s0", "s1", "s2"}
+    import matplotlib.pyplot as plt
+    plt.close("all")
