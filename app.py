@@ -4,6 +4,7 @@ Run locally:   streamlit run app.py
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 from dataclasses import replace
@@ -19,8 +20,8 @@ from ftir_deconv import (ANCHOR_METHODS, LITERATURE_PRESETS, SIGMA_SIH_CM2, TABL
                          load_spectrum, model_selection, peaks_from_table, run_pipeline, smooth_savgol,
                          suggest_anchors)
 from ftir_deconv import TOUCHUP_MODES, suggest_touchups
-from ftir_deconv.plotting import (fit_figure, interactive_baseline_figure, processing_figure,
-                                  window_preview_figure)
+from ftir_deconv.plotting import (LEGEND_POSITIONS, compare_figure, fit_figure, interactive_baseline_figure,
+                                  processing_figure, window_preview_figure)
 from help_guide import render_help
 from ui_style import CSS, chips, hero, kpi, kpi_row, result_card, section
 
@@ -202,6 +203,15 @@ with st.sidebar:
     plot_theme = st.radio("Plot style", ["dark", "light"], horizontal=True,
                           help="Dark matches the app. Use light for reports and slides (affects the PNG downloads too).")
 
+    st.header("6 · Downloads")
+    st.radio("Save downloads to", ["browser", "ask"], key="dl_mode",
+             format_func={"browser": "Browser's Downloads folder", "ask": "Choose folder each time (Save as…)"}.get,
+             help="'Choose folder' opens a Save-as dialog for every download, where you pick the folder and file name. "
+                  "Works in Chrome and Edge; other browsers fall back to the Downloads folder.")
+    if st.session_state.get("dl_mode") == "ask":
+        st.caption("Works in Chrome / Edge. Alternative without the app: browser Settings → Downloads → "
+                   "turn on *Ask where to save each file before downloading*.")
+
 
 def _text_inputs(prefix: str, fields) -> dict:
     """Optional title / axis-label overrides (blank = default). fields = [(key, label, placeholder)]."""
@@ -225,8 +235,101 @@ def _axes_inputs(prefix: str, y_names=("Y from", "Y to")):
 
 def _png(fig) -> bytes:
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=200)
+    fig.savefig(buf, format="png", dpi=200, bbox_inches="tight")   # tight: a legend moved outside is never cut off
     return buf.getvalue()
+
+
+_SAVE_AS_HTML = """
+<style>
+ body{margin:0;font-family:"Source Sans Pro",sans-serif;}
+ button{border:0;border-radius:12px;font-weight:600;color:#0B1020;cursor:pointer;font-size:15px;
+        background:linear-gradient(90deg,#22D3EE,#8B5CF6);padding:.5rem 1.2rem;transition:transform .12s,box-shadow .12s;}
+ button:hover{transform:translateY(-1px);box-shadow:0 6px 20px rgba(34,211,238,.35);}
+ span{color:#9FB0D8;font-size:13px;margin-left:10px;}
+</style>
+<button id="b">__LABEL__</button><span id="m"></span>
+<script>
+const B64 = "__B64__", NAME = __NAME__, MIME = __MIME__, EXT = __EXT__;
+const msg = t => { document.getElementById("m").textContent = t; };
+function blob() { const s = atob(B64), a = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new Blob([a], {type: MIME}); }
+function fallback(why) { const u = URL.createObjectURL(blob()), a = document.createElement("a");
+  a.href = u; a.download = NAME; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 4000); msg(why + " Saved to the Downloads folder."); }
+document.getElementById("b").onclick = async () => {
+  let pick = null;
+  try { if (window.parent && window.parent.showSaveFilePicker) pick = window.parent.showSaveFilePicker.bind(window.parent); }
+  catch (e) {}
+  if (!pick && window.showSaveFilePicker) pick = window.showSaveFilePicker.bind(window);
+  if (!pick) { fallback("This browser cannot open a Save-as dialog (use Chrome or Edge)."); return; }
+  try {
+    const h = await pick({suggestedName: NAME, types: [{description: EXT.toUpperCase() + " file", accept: {[MIME]: ["." + EXT]}}]});
+    const w = await h.createWritable(); await w.write(blob()); await w.close(); msg("Saved as " + h.name);
+  } catch (e) {
+    if (e && e.name === "AbortError") msg("Cancelled.");
+    else fallback("Save-as dialog not available (" + (e && e.name) + ").");
+  }
+};
+</script>
+"""
+
+
+def _download(label: str, data, file_name: str, mime: str) -> None:
+    """Download button. In 'Choose folder' mode (sidebar) it opens the browser's Save-as dialog
+    (File System Access API, Chrome/Edge) and falls back to a normal download elsewhere."""
+    if st.session_state.get("dl_mode") != "ask":
+        st.download_button(label, data, file_name, mime)
+        return
+    import html as _html
+    import streamlit.components.v1 as components
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else "bin"
+    page = (_SAVE_AS_HTML.replace("__LABEL__", _html.escape("💾 " + label))
+            .replace("__NAME__", json.dumps(file_name)).replace("__MIME__", json.dumps(mime))
+            .replace("__EXT__", json.dumps(ext)).replace("__B64__", base64.b64encode(raw).decode()))
+    components.html(page, height=50)
+
+
+def _legend_inputs(prefix: str, default_pos: str = "right") -> dict:
+    """Legend placement controls (position, columns, font size, frame, custom x/y). Returns the options dict."""
+    with st.expander("Legend  (move / resize)"):
+        c = st.columns([2, 1, 1, 1])
+        pos = c[0].selectbox("Position", list(LEGEND_POSITIONS), format_func=LEGEND_POSITIONS.get,
+                             index=list(LEGEND_POSITIONS).index(default_pos), key=f"{prefix}_lg_pos")
+        ncol = c[1].number_input("Columns", min_value=0, max_value=8, value=0, step=1, key=f"{prefix}_lg_ncol",
+                                 help="0 = automatic (more columns when there are many entries).")
+        size = c[2].number_input("Font size", min_value=4.0, max_value=16.0, value=8.0, step=0.5, key=f"{prefix}_lg_size")
+        frame = c[3].checkbox("Box behind it", value=pos not in ("right", "below"), key=f"{prefix}_lg_frame_{pos}",
+                              help="A background box keeps the legend readable when it sits on the curves.")
+        x, y = 1.02, 1.0
+        if pos == "custom":
+            d = st.columns(2)
+            x = d[0].slider("Left edge  (0 = plot's left side, 1 = right side)", -0.6, 1.8, 0.70, 0.01,
+                            key=f"{prefix}_lg_x")
+            y = d[1].slider("Top edge  (0 = plot's bottom, 1 = top)", -0.8, 1.6, 0.98, 0.01, key=f"{prefix}_lg_y")
+        st.caption("Many peaks? Use *Outside, below* with 2–3 columns, or a smaller font.")
+    return {"pos": pos, "ncol": int(ncol), "size": float(size), "frame": frame, "x": x, "y": y}
+
+
+def _stem(name: str) -> str:
+    """File name without extension, safe for building output names."""
+    import re
+    base = (name or "spectrum").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    base = base.rsplit(".", 1)[0] if "." in base else base
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("_") or "spectrum"
+
+
+def _two_col_txt(x, y, header: str) -> str:
+    """Tab-separated wavenumber / value text file; the '#' header is skipped when the file is loaded again."""
+    o = np.argsort(x)
+    body = "\n".join(f"{a:.4f}\t{b:.8g}" for a, b in zip(np.asarray(x)[o], np.asarray(y)[o]))
+    return f"# {header}\n{body}\n"
+
+
+def _preprocessing_csv(out) -> str:
+    return pd.DataFrame({"wavenumber_cm-1": out.x_view, "raw": out.y_raw, "smoothed": out.y_smooth,
+                         "baseline": out.baseline, "baseline_corrected": out.y_corrected}
+                        ).sort_values("wavenumber_cm-1").to_csv(index=False)
 
 
 FACTS = [
@@ -307,9 +410,14 @@ def _interpretation(fit, out, tot, neg_pct):
     return L
 
 
-def _results_zip(out, fit, fig_fit, fig_pre, summary):
+def _results_zip(out, fit, fig_fit, fig_pre, summary, fig_corr=None, stem="spectrum"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"{stem}_baseline_corrected.txt",
+                   _two_col_txt(out.x_view, out.y_corrected, "wavenumber_cm-1\tbaseline_corrected_absorbance"))
+        z.writestr(f"{stem}_preprocessing_data.csv", _preprocessing_csv(out))
+        if fig_corr is not None:
+            z.writestr(f"{stem}_baseline_corrected.png", _png(fig_corr))
         z.writestr("peaks.csv", fit.peaks.to_csv(index=False))
         if out.concentration is not None:
             z.writestr("concentration.csv", out.concentration.to_csv(index=False))
@@ -320,9 +428,125 @@ def _results_zip(out, fit, fig_fit, fig_pre, summary):
     return buf.getvalue()
 
 
-tab_main, tab_help = st.tabs(["Analysis", "Help & Guide"])
+tab_main, tab_cmp, tab_help = st.tabs(["Analysis", "Compare spectra", "Help & Guide"])
 with tab_help:
     render_help()
+
+with tab_cmp:
+    st.markdown(section("Compare spectra", "Upload several spectra and plot them together — overlaid or stacked. "
+                        "Plotting only: no deconvolution. Independent of the Analysis tab's upload."),
+                unsafe_allow_html=True)
+    cmp_files = st.file_uploader("Spectra (CSV/TXT: wavenumber, absorbance) — select several files",
+                                 type=["csv", "txt", "CSV", "TXT"], accept_multiple_files=True, key="cmp_up")
+    if not cmp_files:
+        st.info("Select two or more files (Ctrl/Shift-click in the file dialog, or drag them in together). "
+                "Baseline-corrected TXT files saved from the Analysis tab load here directly.")
+    else:
+        cmp_data, cmp_bad = [], []
+        for f in cmp_files:
+            try:
+                cmp_data.append((f.name, load_spectrum(f)))
+            except Exception as e:  # noqa: BLE001
+                cmp_bad.append(f"{f.name}: {e}")
+        for b in cmp_bad:
+            st.warning("Skipped " + b)
+        if cmp_data:
+            g = st.columns([1.2, 1.6, 1.3])
+            cmp_mode = g[0].radio("Layout", ["overlay", "stacked"], horizontal=True, key="cmp_mode",
+                                  format_func={"overlay": "Overlay", "stacked": "Stacked"}.get)
+            cmp_proc = g[1].selectbox("Data to plot", ["raw", "smooth", "corrected"], key="cmp_proc",
+                                      format_func={"raw": "As uploaded", "smooth": "Smoothed (sidebar Savitzky–Golay)",
+                                                   "corrected": "Baseline-corrected (sidebar method)"}.get)
+            cmp_norm = g[2].selectbox("Normalise", ["none", "max", "minmax"], key="cmp_norm",
+                                      format_func={"none": "No", "max": "Highest point = 1",
+                                                   "minmax": "Scale to 0 – 1"}.get,
+                                      help="Normalising removes thickness / concentration differences so band "
+                                           "shapes and positions can be compared.")
+            _all_lo = min(float(d["wn"].min()) for _, d in cmp_data)
+            _all_hi = max(float(d["wn"].max()) for _, d in cmp_data)
+            r = st.columns(2)
+            c_lo = r[0].number_input("Plot from (cm⁻¹)", value=_all_lo, step=10.0, key="cmp_lo")
+            c_hi = r[1].number_input("Plot to (cm⁻¹)", value=_all_hi, step=10.0, key="cmp_hi")
+            c_lo, c_hi = min(c_lo, c_hi), max(c_lo, c_hi)
+            if cmp_proc == "corrected":
+                st.caption(f"Baseline: **{BASELINES[baseline]}** with the sidebar settings, computed on the plotted range "
+                           "for each spectrum. Manual touch-ups and pins belong to one spectrum, so they are not applied here.")
+            # names / visibility
+            _names = [n for n, _ in cmp_data]
+            _tbl = st.data_editor(pd.DataFrame({"show": True, "label": [_stem(n) for n in _names], "file": _names}),
+                                  key="cmp_tbl_" + str(abs(hash(tuple(_names)))), hide_index=True, width="stretch",
+                                  disabled=["file"],
+                                  column_config={"show": st.column_config.CheckboxColumn("Show"),
+                                                 "label": st.column_config.TextColumn("Legend label (editable)"),
+                                                 "file": st.column_config.TextColumn("File")})
+            spectra, cmp_err = [], []
+            for (name, d), (_, row) in zip(cmp_data, _tbl.iterrows()):
+                if not bool(row["show"]):
+                    continue
+                try:
+                    if cmp_proc == "corrected":
+                        _o = run_pipeline(d, PipelineConfig(view_lo=c_lo, view_hi=c_hi, fit_lo=c_lo, fit_hi=c_hi,
+                                                            smooth_window=window, smooth_poly=poly, baseline=baseline,
+                                                            als_lam=lam, als_p=p_asym, anchors=anchors,
+                                                            anchor_method=anchor_method, invert=invert,
+                                                            poly_order=poly_order, autolevel_k=autolevel_k,
+                                                            baseline_shift=baseline_shift, skip_fit=True))
+                        x, y = _o.x_view, _o.y_corrected
+                    else:
+                        m = (d["wn"] >= c_lo) & (d["wn"] <= c_hi)
+                        x, y = d["wn"][m].to_numpy(float), d["abs"][m].to_numpy(float)
+                        if len(x) < 10:
+                            raise ValueError("fewer than 10 points in the plotted range")
+                        if invert:
+                            y = -y
+                        if cmp_proc == "smooth":
+                            y = smooth_savgol(y, window, poly)
+                    if cmp_norm == "max":
+                        y = y / (float(np.max(np.abs(y))) or 1.0)
+                    elif cmp_norm == "minmax":
+                        y = (y - y.min()) / (float(np.ptp(y)) or 1.0)
+                    spectra.append((str(row["label"] or _stem(name)), x, y))
+                except Exception as e:  # noqa: BLE001
+                    cmp_err.append(f"{name}: {e}")
+            for e in cmp_err:
+                st.warning("Not plotted — " + e)
+            if spectra:
+                o = st.columns([1.3, 1, 1])
+                _span = max(float(np.ptp(y)) for _, _, y in spectra) or 1.0
+                cmp_off = 0.0
+                if cmp_mode == "stacked":
+                    cmp_off = o[0].number_input("Gap between stacked spectra", min_value=0.0,
+                                                value=float(f"{1.1 * _span:.3g}"), step=float(f"{_span / 10:.2g}"),
+                                                format="%g", key=f"cmp_off_{cmp_norm}_{cmp_proc}",
+                                                help="Vertical shift between neighbouring spectra (absorbance units).")
+                cmp_lbl = o[1].checkbox("Name each curve on the plot", value=cmp_mode == "stacked", key=f"cmp_lbl_{cmp_mode}")
+                cmp_lw = o[2].slider("Line width", 0.5, 3.0, 1.4, 0.1, key="cmp_lw")
+                cmp_leg = _legend_inputs("cmp")
+                _cx, _cy, _ctx = _axes_inputs("cmp_ax", ("Y from", "Y to"))
+                cfig = compare_figure(spectra, cmp_mode, cmp_off, theme=plot_theme, legend=cmp_leg, xlim=_cx, ylim=_cy,
+                                      texts=_ctx, label_curves=cmp_lbl, line_width=cmp_lw)
+                st.pyplot(cfig)
+                # downloads: PNG, one long CSV, ZIP with everything (+ each processed spectrum as a 2-column TXT)
+                _n = len(spectra)
+                _long = pd.concat([pd.DataFrame({"spectrum": lab, "wavenumber_cm-1": x, "absorbance": y,
+                                                 "plotted_y": y + ((_n - 1 - i) * cmp_off if cmp_mode == "stacked" else 0.0)})
+                                   .sort_values("wavenumber_cm-1") for i, (lab, x, y) in enumerate(spectra)])
+                _cpng = _png(cfig)
+                _zb = io.BytesIO()
+                with zipfile.ZipFile(_zb, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("comparison.png", _cpng)
+                    z.writestr("comparison_data.csv", _long.to_csv(index=False))
+                    for lab, x, y in spectra:
+                        z.writestr(f"{_stem(lab)}_{cmp_proc}.txt", _two_col_txt(x, y, f"wavenumber_cm-1\t{cmp_proc}_absorbance"))
+                d1, d2, d3 = st.columns(3)
+                with d1:
+                    _download("Download comparison.png", _cpng, "comparison.png", "image/png")
+                with d2:
+                    _download("Download data (CSV)", _long.to_csv(index=False), "comparison_data.csv", "text/csv")
+                with d3:
+                    _download("Download all (ZIP)", _zb.getvalue(), "comparison.zip", "application/zip")
+            else:
+                st.info("Tick at least one spectrum in the table.")
 
 with tab_main:
     if up is None:
@@ -401,7 +625,7 @@ with tab_main:
             "sigma0": st.column_config.NumberColumn("σ start", format="%.1f"),
             "sigma_max": st.column_config.NumberColumn("σ max", format="%.1f"),
         })
-    st.download_button("Save this table (CSV)", edited.to_csv(index=False), "peak_table.csv", "text/csv")
+    _download("Save this table (CSV)", edited.to_csv(index=False), "peak_table.csv", "text/csv")
     _skipped: list = []
     try:
         peaks = peaks_from_table(edited, fit_lo, fit_hi, default_tol, skipped=_skipped)
@@ -572,7 +796,30 @@ with tab_main:
             st.info("Tick at least one curve.")
         else:
             st.pyplot(pfig)
-            st.download_button("Download preprocessing.png", _png(pfig), "preprocessing.png", "image/png")
+            _download("Download preprocessing.png", _png(pfig), "preprocessing.png", "image/png")
+
+        # baseline-corrected spectrum on its own: image + text files, for comparing full corrected spectra
+        st.markdown(section("Baseline-corrected spectrum", "The whole view range after baseline correction, without the "
+                            "fit. The TXT has the same 2-column format as your input, so it can be loaded again or "
+                            "compared in the <b>Compare spectra</b> tab."), unsafe_allow_html=True)
+        _stm = _stem(getattr(up, "name", "spectrum"))
+        corr_fig = processing_figure(out, False, False, False, True, theme=plot_theme,
+                                     xlim=(_axv[0], _axv[1]), ylim_bottom=(_axv[4], _axv[5]),
+                                     texts={"title": _ptx.get("title"), "xlabel": _ptx.get("xlabel"),
+                                            "ylabel_bottom": _ptx.get("ylabel_bottom")})
+        st.pyplot(corr_fig)
+        st.caption(f"Range {out.x_view.min():.0f}–{out.x_view.max():.0f} cm⁻¹ (the sidebar view range). Widen *View from / "
+                   "to* in the sidebar to export more of the spectrum.")
+        b1, b2, b3 = st.columns(3)
+        with b1:
+            _download("Download corrected image (PNG)", _png(corr_fig), f"{_stm}_baseline_corrected.png", "image/png")
+        with b2:
+            _download("Download corrected spectrum (TXT)",
+                      _two_col_txt(out.x_view, out.y_corrected, "wavenumber_cm-1\tbaseline_corrected_absorbance"),
+                      f"{_stm}_baseline_corrected.txt", "text/plain")
+        with b3:
+            _download("Download raw + baseline + corrected (CSV)", _preprocessing_csv(out),
+                      f"{_stm}_preprocessing_data.csv", "text/csv")
 
         st.markdown(section("Click to adjust", "Click on the graph where the baseline should pass — it is dragged through that "
                             "point. Two clicks just under the smoothed curve at both ends of a dip give a straight segment."),
@@ -616,12 +863,13 @@ with tab_main:
                   if cols[i % len(cols)].checkbox(f"{nm} ({fit.peaks['center_cm-1'].iloc[i]:.0f})", value=True,
                                                   key=f"sh_pk_{i}_{nm}")]
         show_sum = st.checkbox("Sum of ticked peaks only", value=False, key="sh_sum")
+        _fleg = _legend_inputs("fit")
         _fx, _fy, _ftx = _axes_inputs("fit_ax", ("Y from", "Y to"))
         fig = fit_figure(fit, show_literature=show_lit, show_data=show_data, show_fit=show_fit,
                          show_components=chosen, show_labels=show_lab, show_selected_sum=show_sum, theme=plot_theme,
-                         xlim=_fx, ylim=_fy, texts=_ftx)
+                         xlim=_fx, ylim=_fy, texts=_ftx, legend=_fleg)
         st.pyplot(fig)
-        st.download_button("Download fit.png", _png(fig), "fit.png", "image/png")
+        _download("Download fit.png", _png(fig), "fit.png", "image/png")
         if chosen:
             _sel = fit.peaks.iloc[chosen]
             _msg = (f"Ticked peaks: area **{_sel['area'].sum():.4g}** = **{100 * _sel['area'].sum() / fit.peaks['area'].sum():.0f}%** "
@@ -643,7 +891,7 @@ with tab_main:
             sel = model_selection(fit.x, fit.y, candidates=cands)
             st.dataframe(sel.style.format({"R2": "{:.4f}", "AIC": "{:.1f}", "BIC": "{:.1f}"}),
                          width="stretch", hide_index=True)
-            st.download_button("Download model_selection.csv", sel.to_csv(index=False), "model_selection.csv", "text/csv")
+            _download("Download model_selection.csv", sel.to_csv(index=False), "model_selection.csv", "text/csv")
 
     # ------------------------------------------------------ download everything ---
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
@@ -653,6 +901,8 @@ with tab_main:
                 "identifiable": fit.identifiable, "total_density_cm3": tot, "warnings": fit.warnings}
     _pf = processing_figure(out, True, True, True, True, theme="light", texts=_ptx,
                             marks=[(i + 1, str(r["peak"]), float(r["center_cm-1"])) for i, r in fit.peaks.reset_index(drop=True).iterrows()])
-    st.download_button("⬇ Download everything (ZIP: tables, plots, settings)",
-                       _results_zip(out, fit, fit_figure(fit, theme="light", texts=_ftx), _pf, _summary),
-                       "ftir_results.zip", "application/zip")
+    _cf = processing_figure(out, False, False, False, True, theme="light", texts=_ptx)
+    _download("⬇ Download everything (ZIP: tables, plots, baseline-corrected spectrum, settings)",
+              _results_zip(out, fit, fit_figure(fit, theme="light", texts=_ftx, legend=_fleg), _pf, _summary,
+                           fig_corr=_cf, stem=_stem(getattr(up, "name", "spectrum"))),
+              f"{_stem(getattr(up, 'name', 'spectrum'))}_ftir_results.zip", "application/zip")

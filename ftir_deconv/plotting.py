@@ -49,6 +49,50 @@ def _legend(ax, t, **kw):
             txt.set_color(t["fg"])
 
 
+LEGEND_POSITIONS = {
+    "right": "Outside, right", "below": "Outside, below the plot", "best": "Inside, best free spot",
+    "upper right": "Inside, top right", "upper left": "Inside, top left", "lower right": "Inside, bottom right",
+    "lower left": "Inside, bottom left", "center right": "Inside, middle right", "upper center": "Inside, top middle",
+    "custom": "Custom position (sliders)", "hidden": "Hidden",
+}
+
+
+def _place_legend(ax, t, opts=None):
+    """Legend placed from user options: {'pos', 'ncol' (0 = auto), 'size', 'frame', 'x', 'y'}.
+    'custom' puts the legend's top-left corner at (x, y) in axes fractions (0..1 = inside the plot)."""
+    import math
+    o = {"pos": "right", "ncol": 0, "size": 8.0, "frame": None, "x": 1.02, "y": 1.0, **(opts or {})}
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles or o["pos"] == "hidden":
+        return None
+    n = len(handles)
+    pos = o["pos"] if o["pos"] in LEGEND_POSITIONS else "right"
+    if pos == "right":
+        kw = dict(loc="center left", bbox_to_anchor=(1.01, 0.5))
+        auto = max(1, math.ceil(n / 14))
+    elif pos == "below":
+        kw = dict(loc="upper center", bbox_to_anchor=(0.5, -0.13))
+        auto = min(n, 3)
+    elif pos == "custom":
+        kw = dict(loc="upper left", bbox_to_anchor=(float(o["x"]), float(o["y"])))
+        auto = 1
+    else:
+        kw = dict(loc=pos)
+        auto = max(1, math.ceil(n / 10))
+    ncol = int(o["ncol"]) if o["ncol"] else auto
+    frame = o["frame"] if o["frame"] is not None else pos not in ("right", "below")
+    leg = ax.legend(handles, labels, fontsize=float(o["size"]), ncol=ncol, frameon=bool(frame),
+                    columnspacing=1.2, handlelength=2.2, **kw)
+    if frame:
+        leg.get_frame().set_facecolor(t["bg"])
+        leg.get_frame().set_edgecolor(t["spine"])
+        leg.get_frame().set_alpha(0.9)
+    for txt in leg.get_texts():
+        txt.set_color(t["fg"])
+    leg.set_zorder(7)
+    return leg
+
+
 def _shade(ax, regions, t, label="Anchor regions"):
     for i, (a, b) in enumerate(regions):
         ax.axvspan(min(a, b), max(a, b), color=t["base"], alpha=0.18, lw=0, label=label if i == 0 else None)
@@ -65,52 +109,86 @@ def _apply_limits(ax, xlim=None, ylim=None):
         ax.set_ylim(bottom=None if ylim[0] is None else float(ylim[0]), top=None if ylim[1] is None else float(ylim[1]))
 
 
+def _stack_boxes(cx, w, h, base, gap_x, gap_y):
+    """Vertical placement of label boxes that stay centred on their peaks (cx, w in px; h, base, gap_y in pt).
+    Each box is lifted just above the boxes it would touch horizontally, so every box gets its own height.
+    Boxes that cover fewer neighbouring peak centres are placed first (lower), so a leader rarely runs
+    behind another box. Returns the bottom (pt above the axes) of each box."""
+    n = len(cx)
+    covers = [sum(1 for j in range(n) if j != i and abs(cx[j] - cx[i]) < w[i] / 2) for i in range(n)]
+    order = sorted(range(n), key=lambda i: (covers[i], h[i], cx[i]))
+    bottom, placed = [0.0] * n, []
+    for i in order:
+        lo, hi = cx[i] - w[i] / 2, cx[i] + w[i] / 2
+        y = base
+        clash = True
+        while clash:                                   # lowest level free over this box's width
+            clash = False
+            for j in placed:
+                if lo < cx[j] + w[j] / 2 + gap_x and hi > cx[j] - w[j] / 2 - gap_x \
+                        and y < bottom[j] + h[j] + gap_y and y + h[i] + gap_y > bottom[j]:
+                    y = bottom[j] + h[j] + gap_y
+                    clash = True
+        bottom[i] = y
+        placed.append(i)
+    return bottom
+
+
 def _mark_peaks(ax, items, t):
-    """Boxed labels above the axes ('P<n> · name' over '<centre> cm-1') joined to the curve by a dotted line.
-    items = [(number, name, centre, y_on_curve, colour)]. Rows are chosen from the measured box widths so that
-    labels never overlap (call after the layout and axis limits are final). Returns the label height in points."""
+    """Boxed labels above the axes ('P<n> · name' over '<centre> cm-1'), each centred over its peak and joined
+    to it by a straight dotted leader. items = [(number, name, centre, y_on_curve, colour)].
+    Call after the layout and axis limits are final. Returns the height of the label stack in points.
+
+    Every box is measured and lifted only as far as needed to clear the boxes beside it, so box heights vary
+    with the number of lines in each label and boxes never overlap, however many peaks there are. Positions
+    are offset in points from the top of the axes, so later changes to the axes height cannot squash them."""
     import textwrap
+    from matplotlib.transforms import ScaledTranslation
     fig = ax.figure
-    fig.canvas.draw()
-    rend = fig.canvas.get_renderer()
-    ax_h = ax.get_window_extent().height * 72.0 / fig.dpi
-    made = []
-    for n, name, cx, yy, col in sorted(items, key=lambda m: m[2]):
-        label = "\n".join(textwrap.wrap(f"P{int(n)} · {name}", 26) or [""]) + f"\n{cx:.0f} cm$^{{-1}}$"
-        ann = ax.annotate(label, xy=(cx, yy), xycoords="data", xytext=(cx, 1.03), textcoords=("data", "axes fraction"),
-                          ha="center", va="bottom", fontsize=9, fontweight="bold", color=t["fg"], annotation_clip=False,
-                          zorder=6, bbox=dict(boxstyle="round,pad=0.25", fc=t["box"], ec=col, lw=1.2),
-                          arrowprops=dict(arrowstyle="-", color=col, lw=1, ls=":"))
+    base_pt, gap_y, gap_x = 6.0, 4.0, 4.0              # lift of the lowest boxes, vertical / horizontal clearance
+
+    def _at(dy_pt):                                    # x in data, y = top of axes + dy points
+        return ax.get_xaxis_transform() + ScaledTranslation(0, dy_pt / 72.0, fig.dpi_scale_trans)
+
+    if not items:
+        return 0.0
+    boxes = []
+    for n, name, cx, yy, col in items:
+        label = "\n".join(textwrap.wrap(f"P{int(n)} · {name}", 22) or [""]) + f"\n{cx:.0f} cm$^{{-1}}$"
+        ann = ax.annotate(label, xy=(cx, 1.0), xycoords=_at(base_pt), ha="center", va="bottom", fontsize=9,
+                          fontweight="bold", color=t["fg"], annotation_clip=False, zorder=6,
+                          bbox=dict(boxstyle="round,pad=0.25", fc=t["box"], ec=col, lw=1.2))
         ann.set_clip_on(False)
         ax.plot([cx], [yy], "o", color=col, mec=t["fg"], ms=6, zorder=5)
-        made.append((ann, label.count("\n") + 1))
+        boxes.append((ann, float(cx), float(yy), col))
     fig.canvas.draw()
-    rows_end, placed = [], []                       # right edge (px) of the last label in each row
-    max_h = 0.0
-    ext = [(ann.get_bbox_patch().get_window_extent(rend), ann, nl) for ann, nl in made]
-    for bb, ann, nlines in sorted(ext, key=lambda e: e[0].x0):
-        r = 0
-        while r < len(rows_end) and bb.x0 < rows_end[r] + 6:
-            r += 1
-        if r == len(rows_end):
-            rows_end.append(0)
-        rows_end[r] = bb.x1
-        placed.append((ann, r, nlines))
-    line_pt = 9 * 1.25
-    row_h = max(n for _, _, n in placed) * line_pt + 12 if placed else 0
-    for ann, r, _ in placed:
-        ann.set_position((ann.xyann[0], 1.03 + r * row_h / ax_h))
-    return (len(rows_end) * row_h + 8) if placed else 0.0
+    rend = fig.canvas.get_renderer()
+    px2pt = 72.0 / fig.dpi
+    cxs, ws, hs, drops = [], [], [], []
+    for ann, cx, _, _ in boxes:
+        bb = ann.get_bbox_patch().get_window_extent(rend)
+        cxs.append(ax.transData.transform((cx, 0))[0])
+        ws.append(bb.width)
+        hs.append(bb.height * px2pt)
+        drops.append((ann.get_window_extent(rend).y0 - bb.y0) * px2pt)   # border hangs below the text anchor
+    bottoms = _stack_boxes(cxs, ws, hs, base_pt, gap_x, gap_y)
+    for (ann, cx, yy, col), b, d in zip(boxes, bottoms, drops):
+        ann.set_position((cx, 1.0))
+        ann.set_anncoords(_at(b + d))                  # box border bottom sits exactly at b
+        ax.annotate("", xy=(cx, yy), xycoords="data", xytext=(cx, 1.0), textcoords=_at(b), annotation_clip=False,
+                    zorder=4, arrowprops=dict(arrowstyle="-", color=col, lw=1, ls=":", shrinkA=0, shrinkB=0))
+    return max(b + h for b, h in zip(bottoms, hs)) + 4.0
 
 
 def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool = True,
                show_data: bool = True, show_fit: bool = True, show_components=None,
                show_labels: bool = True, show_selected_sum: bool = False, theme: str = "light",
-               xlim=None, ylim=None, texts=None):
+               xlim=None, ylim=None, texts=None, legend=None):
     """Fit plot with every layer switchable.
 
     show_components: None -> all peaks, otherwise an iterable of peak indices (0-based) to draw.
     show_labels / show_literature apply to the drawn peaks only.
+    legend: placement options for the legend (see _place_legend), default outside right.
     """
     t = _theme(theme)
     comp_cols = t["comps"]
@@ -144,16 +222,22 @@ def fit_figure(fit: FitResult, title: str | None = None, show_literature: bool =
     if texts.get("xlabel"):
         ax.set_xlabel(texts["xlabel"])
     _apply_limits(ax, xlim, ylim)
-    _legend(ax, t, loc="center left", bbox_to_anchor=(1.01, 0.5))
+    _place_legend(ax, t, legend)
     fig.tight_layout()
     if show_labels and chosen:
         items = [(i + 1, rows.at[i, "peak"], float(rows.at[i, "center_cm-1"]),
                   float(fit.components[i][abs(fit.x - rows.at[i, "center_cm-1"]).argmin()]),
                   comp_cols[i % len(comp_cols)]) for i in chosen]
         need = _mark_peaks(ax, items, t)
-        fh = fig.get_size_inches()[1] * 72
         ax.set_title(ax.get_title(), pad=need + 8)
-        fig.subplots_adjust(top=min(0.9, 1 - (need + 40) / fh))
+        # grow the figure by the label stack so the plot area keeps its height, keeping the bottom margin in inches
+        w_in, h_in = fig.get_size_inches()
+        sp = fig.subplotpars
+        bottom_in, top_gap_in = sp.bottom * h_in, (1 - sp.top) * h_in
+        extra_in = max(0.0, (need + 40) / 72.0 - top_gap_in)
+        new_h = h_in + extra_in
+        fig.set_size_inches(w_in, new_h)
+        fig.subplots_adjust(bottom=bottom_in / new_h, top=1 - max(top_gap_in, (need + 40) / 72.0) / new_h)
     return fig
 
 
@@ -342,5 +426,49 @@ def window_preview_figure(x, y, lo, hi, markers=(), theme: str = "dark"):
     ax.set_ylabel("Corrected absorbance")
     _style(fig, ax, t)
     _legend(ax, t, loc="upper left")
+    fig.tight_layout()
+    return fig
+
+
+COMPARE_COLOURS = {
+    "dark": ["#22D3EE", "#FBBF24", "#F472B6", "#34D399", "#A78BFA", "#FB923C", "#60A5FA", "#F87171", "#A3E635",
+             "#E879F9", "#2DD4BF", "#FDE047"],
+    "light": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22",
+              "#17becf", "#1E2761", "#B85042"],
+}
+
+
+def compare_figure(spectra, mode: str = "overlay", offset: float = 0.0, theme: str = "light", legend=None,
+                   xlim=None, ylim=None, texts=None, label_curves: bool = False, line_width: float = 1.4):
+    """Several spectra in one plot. spectra = [(label, x, y)] (already cropped / processed by the caller).
+    mode 'overlay' draws them on one axis; 'stacked' shifts spectrum i up by (n-1-i)*offset so the first one is
+    on top, in the same order as the legend. Returns the figure."""
+    import numpy as np
+    t = _theme(theme)
+    cols = COMPARE_COLOURS.get(theme, COMPARE_COLOURS["light"])
+    fig, ax = plt.subplots(figsize=(10, 4.2 + (0.45 * len(spectra) if mode == "stacked" else 1.3)))
+    n = len(spectra)
+    for i, (lab, x, y) in enumerate(spectra):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        dy = (n - 1 - i) * offset if mode == "stacked" else 0.0
+        col = cols[i % len(cols)]
+        ax.plot(x, y + dy, color=col, lw=line_width, label=str(lab))
+        if mode == "stacked":
+            ax.axhline(dy, color=t["zero"], lw=0.6, ls=":", zorder=0)
+        if label_curves and len(x):
+            j = int(np.argmax(x))                      # high-wavenumber end = left edge of the inverted axis
+            ax.annotate(str(lab), xy=(x[j], y[j] + dy), xytext=(4, 3), textcoords="offset points", ha="left",
+                        va="bottom", fontsize=8, fontweight="bold", color=col, annotation_clip=False)
+    if mode != "stacked":
+        ax.axhline(0, color=t["zero"], lw=0.8, zorder=0)
+    texts = texts or {}
+    ax.set_ylabel(texts.get("ylabel") or ("Absorbance (offset for clarity)" if mode == "stacked" else "Absorbance"))
+    if texts.get("title"):
+        ax.set_title(texts["title"], pad=10)
+    _style(fig, ax, t)
+    if texts.get("xlabel"):
+        ax.set_xlabel(texts["xlabel"])
+    _apply_limits(ax, xlim, ylim)
+    _place_legend(ax, t, legend)
     fig.tight_layout()
     return fig
