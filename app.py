@@ -16,6 +16,21 @@ import pandas as pd
 import streamlit as st
 from scipy.signal import find_peaks
 
+
+def _refresh_stale_modules() -> None:
+    """After a code update, Streamlit Cloud re-runs app.py but may keep the OLD ftir_deconv modules in memory,
+    so new names fail to import. Reload them from disk when they are missing what this app.py needs."""
+    import importlib
+    import sys
+    plot = sys.modules.get("ftir_deconv.plotting")
+    if plot is not None and not all(hasattr(plot, n) for n in ("LEGEND_POSITIONS", "compare_figure")):
+        for name in ("ftir_deconv.core", "ftir_deconv.survey", "ftir_deconv", "ftir_deconv.plotting"):
+            if name in sys.modules:
+                importlib.reload(sys.modules[name])
+
+
+_refresh_stale_modules()
+
 from ftir_deconv import (ANCHOR_METHODS, LITERATURE_PRESETS, SIGMA_SIH_CM2, TABLE_COLUMNS, PipelineConfig,
                          load_spectrum, model_selection, peaks_from_table, run_pipeline, smooth_savgol,
                          suggest_anchors)
