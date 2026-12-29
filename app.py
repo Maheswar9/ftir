@@ -5,6 +5,7 @@ Run locally:   streamlit run app.py
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import io
 import json
 from dataclasses import replace
@@ -23,8 +24,10 @@ def _refresh_stale_modules() -> None:
     import importlib
     import sys
     plot = sys.modules.get("ftir_deconv.plotting")
-    if plot is not None and not all(hasattr(plot, n) for n in ("LEGEND_POSITIONS", "compare_figure")):
-        for name in ("ftir_deconv.core", "ftir_deconv.survey", "ftir_deconv", "ftir_deconv.plotting"):
+    if plot is not None and not all(hasattr(plot, n) for n in ("LEGEND_POSITIONS", "compare_figure",
+                                                                 "fit_overlay_figure", "trend_figure")):
+        for name in ("ftir_deconv.core", "ftir_deconv.compare", "ftir_deconv.survey", "ftir_deconv",
+                     "ftir_deconv.plotting"):
             if name in sys.modules:
                 importlib.reload(sys.modules[name])
 
@@ -35,8 +38,10 @@ from ftir_deconv import (ANCHOR_METHODS, LITERATURE_PRESETS, SIGMA_SIH_CM2, TABL
                          load_spectrum, model_selection, peaks_from_table, run_pipeline, smooth_savgol,
                          suggest_anchors)
 from ftir_deconv import TOUCHUP_MODES, suggest_touchups
-from ftir_deconv.plotting import (LEGEND_POSITIONS, compare_figure, fit_figure, interactive_baseline_figure,
-                                  processing_figure, window_preview_figure)
+from ftir_deconv.compare import TREND_PARAMS, fit_curves_frame, load_saved_fit, peaks_long
+from ftir_deconv.plotting import (LEGEND_POSITIONS, compare_figure, fit_figure, fit_overlay_figure,
+                                  interactive_baseline_figure, processing_figure, trend_figure,
+                                  window_preview_figure)
 from help_guide import render_help
 from ui_style import CSS, chips, hero, kpi, kpi_row, result_card, section
 
@@ -71,6 +76,10 @@ hero_slot.markdown(hero(), unsafe_allow_html=True)
 with st.sidebar:
     st.header("1 · Data")
     up = st.file_uploader("Spectrum (CSV/TXT: wavenumber, absorbance)", type=["csv", "txt", "CSV"])
+    measured_on = st.date_input("Measured on (optional)", value=None, format="DD/MM/YYYY",
+                                help="Date the spectrum was measured. Saved in the results ZIP and its file name, and used "
+                                     "as the label when you overlay fits from different days in *Compare fits*.")
+    _date_tag = f"_{measured_on.isoformat()}" if measured_on else ""
 
     st.header("2 · Pre-processing")
     c1, c2 = st.columns(2)
@@ -434,6 +443,7 @@ def _results_zip(out, fit, fig_fit, fig_pre, summary, fig_corr=None, stem="spect
         if fig_corr is not None:
             z.writestr(f"{stem}_baseline_corrected.png", _png(fig_corr))
         z.writestr("peaks.csv", fit.peaks.to_csv(index=False))
+        z.writestr("fit_curves.csv", fit_curves_frame(fit).to_csv(index=False))
         if out.concentration is not None:
             z.writestr("concentration.csv", out.concentration.to_csv(index=False))
         z.writestr("summary.json", json.dumps(summary, indent=2, default=float))
@@ -443,7 +453,7 @@ def _results_zip(out, fit, fig_fit, fig_pre, summary, fig_corr=None, stem="spect
     return buf.getvalue()
 
 
-tab_main, tab_cmp, tab_help = st.tabs(["Analysis", "Compare spectra", "Help & Guide"])
+tab_main, tab_cmp, tab_fits, tab_help = st.tabs(["Analysis", "Compare spectra", "Compare fits", "Help & Guide"])
 with tab_help:
     render_help()
 
@@ -562,6 +572,138 @@ with tab_cmp:
                     _download("Download all (ZIP)", _zb.getvalue(), "comparison.zip", "application/zip")
             else:
                 st.info("Tick at least one spectrum in the table.")
+
+with tab_fits:
+    st.markdown(section("Compare fits (day to day)", "Overlay saved deconvolution results from different days — the "
+                        "total fit, the data and any peak — and follow each peak's area, centre and width over time."),
+                unsafe_allow_html=True)
+    fit_files = st.file_uploader("Saved results — the ZIP from *Download everything* (or peaks.csv / fit_curves.csv). "
+                                 "Select several.", type=["zip", "csv", "ZIP", "CSV"], accept_multiple_files=True,
+                                 key="fits_up")
+    if not fit_files:
+        st.info("Analyse each day's spectrum in the Analysis tab (set *Measured on* in the sidebar) and save the "
+                "*Download everything* ZIP. Then select those ZIPs here together. ZIPs saved before this update work "
+                "too: their curves are rebuilt from the peak table.")
+    else:
+        saved, bad = [], []
+        for f in fit_files:
+            try:
+                saved.append(load_saved_fit(f.getvalue(), f.name))
+            except Exception as e:  # noqa: BLE001
+                bad.append(f"{f.name}: {e}")
+        for b in bad:
+            st.warning("Skipped " + b)
+        if saved:
+            saved.sort(key=lambda sf: (sf.date is None, sf.date or "", sf.name))
+            if any(sf.rebuilt for sf in saved):
+                st.caption("ⓘ Some files were saved before fit curves were stored: their curves are rebuilt from the "
+                           "peak table (centre, width, area) — identical Gaussians; the data line needs the "
+                           "*_preprocessing_data.csv* inside the ZIP.")
+            _key = "fits_tbl_" + str(abs(hash(tuple(sf.name for sf in saved))))
+            tbl = st.data_editor(pd.DataFrame({"show": True, "label": [sf.label for sf in saved],
+                                               "measured_on": [sf.date or "" for sf in saved],
+                                               "file": [sf.name for sf in saved],
+                                               "curves": ["rebuilt from peak table" if sf.rebuilt else "saved fit curves"
+                                                          for sf in saved]}),
+                                 key=_key, hide_index=True, width="stretch", disabled=["file", "curves"],
+                                 column_config={"show": st.column_config.CheckboxColumn("Show"),
+                                                "label": st.column_config.TextColumn("Legend label (editable)"),
+                                                "measured_on": st.column_config.TextColumn(
+                                                    "Measured on (YYYY-MM-DD)", help="Rows are plotted in date order.")})
+            rows = [(str(r["label"] or sf.label), str(r["measured_on"] or ""), sf)
+                    for sf, (_, r) in zip(saved, tbl.iterrows()) if bool(r["show"])]
+            rows.sort(key=lambda r: (r[1] == "", r[1]))
+            _seen = {}
+            for lab, _, _ in rows:
+                _seen[lab] = _seen.get(lab, 0) + 1
+            if any(v > 1 for v in _seen.values()):           # same label twice (e.g. same date): add the file name
+                rows = [(f"{lab} · {_stem(sf.name).replace('_ftir_results', '')}" if _seen[lab] > 1 else lab, d, sf)
+                        for lab, d, sf in rows]
+                st.caption("ⓘ Some labels were the same, so the file name was added to tell them apart — edit the "
+                           "labels or dates in the table if you prefer.")
+            if not rows:
+                st.info("Tick at least one result in the table.")
+            else:
+                all_peaks = list(dict.fromkeys(p for _, _, sf in rows for p in sf.peak_names()))
+                # ---------------- overlay of the fits
+                st.markdown("#### Overlay")
+                g = st.columns([1, 1, 1.2, 1.2])
+                f_total = g[0].checkbox("Total fit", value=True, key="fits_total")
+                f_data = g[1].checkbox("Data", value=False, key="fits_data",
+                                       help="The baseline-corrected data the fit was made on.")
+                f_mode = g[2].radio("Layout", ["overlay", "stacked"], horizontal=True, key="fits_mode",
+                                    format_func={"overlay": "Overlay", "stacked": "Stacked"}.get)
+                f_norm = g[3].selectbox("Normalise", ["none", "max"], key="fits_norm",
+                                        format_func={"none": "No", "max": "Each total fit max = 1"}.get,
+                                        help="Divides every curve of a day by that day's highest total-fit value, so "
+                                             "band shapes compare even if the film thickness differs.")
+                f_peaks = st.multiselect("Peaks to overlay (dashed)", all_peaks, default=[], key="fits_peaks",
+                                         help="Matched by peak name across days.")
+                items = []
+                for lab, _, sf in rows:
+                    cv = sf.curves.copy()
+                    if f_norm == "max":
+                        mx = float(np.nanmax(np.abs(cv["cumulative_fit"]))) or 1.0
+                        for c in cv.columns:
+                            if c != "wavenumber_cm-1":
+                                cv[c] = cv[c] / mx
+                    items.append((lab, cv))
+                _span = max(float(np.nanmax(cv["cumulative_fit"]) - min(0.0, np.nanmin(cv["cumulative_fit"])))
+                            for _, cv in items) or 1.0
+                f_off, h = 0.0, st.columns([1.3, 1])
+                if f_mode == "stacked":
+                    f_off = h[0].number_input("Gap between stacked fits", min_value=0.0,
+                                              value=float(f"{1.1 * _span:.3g}"), step=float(f"{_span / 10:.2g}"),
+                                              format="%g", key=f"fits_off_{f_norm}")
+                f_lbl = h[1].checkbox("Name each day on the plot", value=f_mode == "stacked", key=f"fits_lbl_{f_mode}")
+                f_leg = _legend_inputs("fits")
+                _ox, _oy, _otx = _axes_inputs("fits_ax", ("Y from", "Y to"))
+                if not (f_total or f_data or f_peaks):
+                    st.info("Choose at least one of: total fit, data, a peak.")
+                else:
+                    ofig = fit_overlay_figure(items, show_data=f_data, show_total=f_total, peaks=f_peaks, mode=f_mode,
+                                              offset=f_off, theme=plot_theme, legend=f_leg, xlim=_ox, ylim=_oy,
+                                              texts=_otx, label_curves=f_lbl)
+                    st.pyplot(ofig)
+                    _opng = _png(ofig)
+                    _download("Download overlay.png", _opng, "fits_overlay.png", "image/png")
+                # ---------------- peak parameters over time
+                st.markdown("#### Peak parameters over time")
+                long = peaks_long([(lab, d, sf) for lab, d, sf in rows])
+                if long.empty:
+                    st.info("No peak tables in these files (fit_curves.csv alone has curves but no peak parameters).")
+                else:
+                    t1, t2 = st.columns([1, 2])
+                    t_par = t1.selectbox("Parameter", list(TREND_PARAMS), format_func=TREND_PARAMS.get,
+                                         key="fits_par")
+                    t_pk = t2.multiselect("Peaks", list(dict.fromkeys(long["peak"])),
+                                          default=list(dict.fromkeys(long["peak"])), key="fits_tpk")
+                    t_leg = _legend_inputs("fits_tr")
+                    tfig = trend_figure(long, t_par, peaks=t_pk, theme=plot_theme, legend=t_leg,
+                                        ylabel=TREND_PARAMS[t_par], title=f"{TREND_PARAMS[t_par]} by measurement")
+                    st.pyplot(tfig)
+                    piv = long.pivot_table(index="peak", columns="dataset", values=t_par, aggfunc="first", sort=False)
+                    piv = piv[[lab for lab, _, _ in rows if lab in piv.columns]]
+                    if piv.shape[1] >= 2:
+                        piv["change first→last"] = piv.iloc[:, -1] - piv.iloc[:, 0]
+                    st.dataframe(piv.style.format("{:.4g}"), width="stretch")
+                    _tpng = _png(tfig)
+                    _lcsv = long.drop(columns=["order"]).to_csv(index=False)
+                    zb = io.BytesIO()
+                    with zipfile.ZipFile(zb, "w", zipfile.ZIP_DEFLATED) as z:
+                        z.writestr("peak_parameters_by_day.csv", _lcsv)
+                        z.writestr(f"trend_{t_par}.png", _tpng)
+                        if f_total or f_data or f_peaks:
+                            z.writestr("fits_overlay.png", _opng)
+                        for lab, _, sf in rows:
+                            z.writestr(f"curves/{_stem(lab)}_fit_curves.csv", sf.curves.to_csv(index=False))
+                    e1, e2, e3 = st.columns(3)
+                    with e1:
+                        _download("Download trend plot (PNG)", _tpng, f"trend_{t_par}.png", "image/png")
+                    with e2:
+                        _download("Download peak table, all days (CSV)", _lcsv, "peak_parameters_by_day.csv", "text/csv")
+                    with e3:
+                        _download("Download all (ZIP)", zb.getvalue(), "fits_comparison.zip", "application/zip")
 
 with tab_main:
     if up is None:
@@ -884,7 +1026,12 @@ with tab_main:
                          show_components=chosen, show_labels=show_lab, show_selected_sum=show_sum, theme=plot_theme,
                          xlim=_fx, ylim=_fy, texts=_ftx, legend=_fleg)
         st.pyplot(fig)
-        _download("Download fit.png", _png(fig), "fit.png", "image/png")
+        _fc1, _fc2 = st.columns(2)
+        with _fc1:
+            _download("Download fit.png", _png(fig), "fit.png", "image/png")
+        with _fc2:
+            _download("Download fit curves (CSV)", fit_curves_frame(fit).to_csv(index=False),
+                      f"{_stem(getattr(up, 'name', 'spectrum'))}{_date_tag}_fit_curves.csv", "text/csv")
         if chosen:
             _sel = fit.peaks.iloc[chosen]
             _msg = (f"Ticked peaks: area **{_sel['area'].sum():.4g}** = **{100 * _sel['area'].sum() / fit.peaks['area'].sum():.0f}%** "
@@ -910,7 +1057,7 @@ with tab_main:
 
     # ------------------------------------------------------ download everything ---
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
-    _summary = {"file": getattr(up, "name", ""), "settings": {"smooth_window": window, "smooth_poly": poly,
+    _summary = {"file": getattr(up, "name", ""), "measured_on": measured_on.isoformat() if measured_on else None, "settings": {"smooth_window": window, "smooth_poly": poly,
                 "baseline": baseline, "anchors": anchors, "fit_window": [fit_lo, fit_hi], "thickness_nm": thickness,
                 "sigma_cm2": sigma}, "R2": fit.r2, "AIC": fit.aic, "BIC": fit.bic,
                 "identifiable": fit.identifiable, "total_density_cm3": tot, "warnings": fit.warnings}
@@ -920,4 +1067,4 @@ with tab_main:
     _download("⬇ Download everything (ZIP: tables, plots, baseline-corrected spectrum, settings)",
               _results_zip(out, fit, fit_figure(fit, theme="light", texts=_ftx, legend=_fleg), _pf, _summary,
                            fig_corr=_cf, stem=_stem(getattr(up, "name", "spectrum"))),
-              f"{_stem(getattr(up, 'name', 'spectrum'))}_ftir_results.zip", "application/zip")
+              f"{_stem(getattr(up, 'name', 'spectrum'))}{_date_tag}_ftir_results.zip", "application/zip")

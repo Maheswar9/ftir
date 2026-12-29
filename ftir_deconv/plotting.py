@@ -472,3 +472,89 @@ def compare_figure(spectra, mode: str = "overlay", offset: float = 0.0, theme: s
     _place_legend(ax, t, legend)
     fig.tight_layout()
     return fig
+
+
+_PEAK_DASHES = ["--", "-.", (0, (1, 1.5)), (0, (6, 2, 1, 2)), (0, (3, 1, 1, 1, 1, 1)), (0, (8, 3))]
+
+
+def fit_overlay_figure(items, show_data: bool = True, show_total: bool = True, peaks=(), mode: str = "overlay",
+                       offset: float = 0.0, theme: str = "light", legend=None, xlim=None, ylim=None, texts=None,
+                       label_curves: bool = False):
+    """Fits from several measurements in one plot. items = [(label, curves DataFrame)] with columns
+    wavenumber_cm-1, data, cumulative_fit and 'peak: <name>'. One colour per measurement: total fit solid,
+    data thin dotted, the chosen peaks dashed (a different dash per peak). 'stacked' shifts measurement i up
+    by (n-1-i)*offset so the first one is on top."""
+    import numpy as np
+    t = _theme(theme)
+    cols = COMPARE_COLOURS.get(theme, COMPARE_COLOURS["light"])
+    n = len(items)
+    fig, ax = plt.subplots(figsize=(10, 4.4 + (0.45 * n if mode == "stacked" else 1.2)))
+    for i, (lab, cv) in enumerate(items):
+        col = cols[i % len(cols)]
+        dy = (n - 1 - i) * offset if mode == "stacked" else 0.0
+        x = cv["wavenumber_cm-1"].to_numpy(float)
+        if show_data and "data" in cv and np.isfinite(cv["data"]).any():
+            ax.plot(x, cv["data"].to_numpy(float) + dy, color=col, lw=0.9, ls=":", alpha=0.85, label=f"{lab} · data")
+        if show_total and "cumulative_fit" in cv:
+            ax.plot(x, cv["cumulative_fit"].to_numpy(float) + dy, color=col, lw=2.0, label=f"{lab} · total fit")
+        for j, pk in enumerate(peaks):
+            c = "peak: " + pk
+            if c in cv:
+                y = cv[c].to_numpy(float) + dy
+                ax.plot(x, y, color=col, lw=1.3, ls=_PEAK_DASHES[j % len(_PEAK_DASHES)], label=f"{lab} · {pk}")
+                ax.fill_between(x, dy, y, color=col, alpha=0.06, lw=0)
+        if mode == "stacked":
+            ax.axhline(dy, color=t["zero"], lw=0.6, ls=":", zorder=0)
+        if label_curves and len(x):
+            ref = cv["cumulative_fit"].to_numpy(float) if "cumulative_fit" in cv else np.zeros(len(x))
+            j = int(np.argmax(ref))
+            ax.annotate(str(lab), xy=(x[j], ref[j] + dy), xytext=(0, 5), textcoords="offset points", ha="center",
+                        va="bottom", fontsize=8, fontweight="bold", color=col, annotation_clip=False)
+    if mode != "stacked":
+        ax.axhline(0, color=t["zero"], lw=0.8, zorder=0)
+    texts = texts or {}
+    ax.set_ylabel(texts.get("ylabel") or ("Absorbance (offset for clarity)" if mode == "stacked" else "Absorbance"))
+    if texts.get("title"):
+        ax.set_title(texts["title"], pad=10)
+    _style(fig, ax, t)
+    if texts.get("xlabel"):
+        ax.set_xlabel(texts["xlabel"])
+    _apply_limits(ax, xlim, ylim)
+    _place_legend(ax, t, legend)
+    fig.tight_layout()
+    return fig
+
+
+def trend_figure(long_df, param: str, peaks=None, theme: str = "light", legend=None, ylabel: str | None = None,
+                 title: str | None = None):
+    """One peak parameter across measurements: x = measurement (in table order), one line per peak.
+    Area gets error bars from area_unc_pct when present."""
+    import numpy as np
+    t = _theme(theme)
+    cols = t["comps"] + COMPARE_COLOURS.get(theme, COMPARE_COLOURS["light"])
+    order = long_df.drop_duplicates("order").sort_values("order")
+    labels = order["dataset"].tolist()
+    pos = {o: k for k, o in enumerate(order["order"])}
+    fig, ax = plt.subplots(figsize=(max(6.5, 1.1 * len(labels) + 4), 4.2))
+    names = peaks if peaks is not None else list(dict.fromkeys(long_df["peak"]))
+    for j, pk in enumerate(names):
+        d = long_df[long_df["peak"] == pk].sort_values("order")
+        if d.empty or param not in d:
+            continue
+        xs = [pos[o] for o in d["order"]]
+        ys = d[param].to_numpy(float)
+        err = None
+        if param == "area" and "area_unc_pct" in d:
+            err = np.abs(ys) * d["area_unc_pct"].to_numpy(float) / 100.0
+        ax.errorbar(xs, ys, yerr=err, color=cols[j % len(cols)], marker="o", ms=6, lw=1.6, capsize=3, label=pk)
+    _style(fig, ax, t)
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels, rotation=30 if len(labels) > 4 else 0, ha="right" if len(labels) > 4 else "center")
+    ax.set_xlim(-0.5, len(labels) - 0.5)               # ascending limits: undo _style's wavenumber flip
+    ax.set_xlabel("Measurement")
+    ax.set_ylabel(ylabel or param)
+    if title:
+        ax.set_title(title, pad=10)
+    _place_legend(ax, t, legend)
+    fig.tight_layout()
+    return fig

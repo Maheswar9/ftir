@@ -16,6 +16,15 @@ def render_help() -> None:
 5. **Quantification**: enter the film thickness (nm) and the cross-section σ for your bond.
 6. Read the **Fit & quantification** tab. Tick or untick curves in *Show on plot*, then download the PNG/CSV.
 7. Press **Run model selection** to test whether every peak is really needed.
+
+**Comparing days (Compare fits tab)**
+1. For each day's spectrum, set **Measured on** in the sidebar, analyse it with the *same* settings and peak table,
+   then save **Download everything** (the ZIP name carries the date).
+2. In **Compare fits**, select all those ZIPs together. Rows sort by date; edit labels or dates in the table.
+3. **Overlay**: total fit, data and any peak (matched by name), overlaid or stacked, optionally scaled to max = 1.
+4. **Peak parameters over time**: area, area share, centre or FWHM of every peak per day (area with its
+   uncertainty bar), a table with the first→last change, and CSV / PNG / ZIP downloads.
+   Day-to-day differences are only meaningful if baseline, fit window and peak table were the same each day.
 """)
 
     st.subheader("2 · What each algorithm does")

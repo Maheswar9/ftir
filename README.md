@@ -31,6 +31,10 @@ plus a **Compare spectra** tab and a **Help & Guide** tab.
   back into the app, and a CSV with raw / smoothed / baseline / corrected. All three are also in the results ZIP.
 - **Compare spectra**: upload several files and plot them overlaid or stacked (as uploaded, smoothed or
   baseline-corrected with the sidebar method; optional normalisation). Downloads: PNG, long-format CSV, ZIP.
+- **Compare fits**: upload the results ZIPs of several days and overlay their total fits, data and chosen
+  peaks (overlay or stacked), and plot each peak's area / area share / centre / FWHM over time. Set
+  *Measured on* in the sidebar before saving each ZIP; older ZIPs work too (curves rebuilt from peaks.csv).
+  The results ZIP now also contains `fit_curves.csv`.
 - **Save location** (sidebar → *6 · Downloads*): *Choose folder each time* turns every download button into a
   Save-as dialog (Chrome / Edge; other browsers fall back to the Downloads folder). A welcome pop-up appears on first visit and a "Spectrum loaded" pop-up after each upload.
 

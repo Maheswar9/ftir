@@ -397,3 +397,53 @@ def test_compare_figure_overlay_and_stacked():
     assert {t.get_text() for t in st.axes[0].texts} >= {"s0", "s1", "s2"}
     import matplotlib.pyplot as plt
     plt.close("all")
+
+
+def test_saved_fits_roundtrip_old_and_new_zip_and_trend():
+    import io
+    import json
+    import zipfile
+    import matplotlib.pyplot as plt
+    from ftir_deconv.compare import date_from_name, fit_curves_frame, load_saved_fit, peaks_long
+    from ftir_deconv.plotting import fit_overlay_figure, trend_figure
+    out = run_pipeline(synthetic(seed=3), PipelineConfig(k=3, thickness_nm=80))
+    fit = out.fit
+    curves = fit_curves_frame(fit)
+    assert {"wavenumber_cm-1", "data", "cumulative_fit"} <= set(curves.columns)
+    assert sum(c.startswith("peak: ") for c in curves.columns) == 3
+
+    def zip_of(with_curves, date):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("peaks.csv", fit.peaks.to_csv(index=False))
+            if with_curves:
+                z.writestr("fit_curves.csv", curves.to_csv(index=False))
+            z.writestr("summary.json", json.dumps({"file": "x.csv", "measured_on": date,
+                                                   "settings": {"fit_window": [2000.0, 2250.0]}}))
+        return b.getvalue()
+
+    new = load_saved_fit(zip_of(True, "2026-12-14"), "a.zip")
+    old = load_saved_fit(zip_of(False, None), "sample_2026-12-11_ftir_results.zip")
+    assert not new.rebuilt and new.label == "2026-12-14"
+    assert old.rebuilt and old.date == "2026-12-11"               # date taken from the file name
+    assert new.peak_names() == old.peak_names()
+    # the curve rebuilt from the peak table equals the saved fit curve
+    xr = old.curves["wavenumber_cm-1"].to_numpy()
+    saved = np.interp(xr, new.curves["wavenumber_cm-1"], new.curves["cumulative_fit"])
+    inside = (xr > curves["wavenumber_cm-1"].min()) & (xr < curves["wavenumber_cm-1"].max())
+    assert np.allclose(old.curves["cumulative_fit"].to_numpy()[inside], saved[inside], atol=2e-3 * saved.max())
+    peaks_only = load_saved_fit(fit.peaks.to_csv(index=False).encode(), "p.csv")
+    assert peaks_only.rebuilt
+    with pytest.raises(ValueError):
+        load_saved_fit(b"a,b\n1,2\n", "junk.csv")
+    assert date_from_name("run_11-12-2026.zip") == "2026-12-11" and date_from_name("nodate.zip") is None
+
+    long = peaks_long([("D1", "2026-12-11", old), ("D2", "2026-12-14", new)])
+    assert len(long) == 6 and list(dict.fromkeys(long["dataset"])) == ["D1", "D2"]
+    tf = trend_figure(long, "area")
+    assert [t.get_text() for t in tf.axes[0].get_xticklabels()] == ["D1", "D2"]
+    of = fit_overlay_figure([("D1", old.curves), ("D2", new.curves)], show_data=True,
+                            peaks=[new.peak_names()[0]], mode="stacked", offset=1.0, label_curves=True)
+    labels = [t.get_text() for t in of.axes[0].get_legend().get_texts()]
+    assert "D1 · total fit" in labels and "D2 · data" in labels and "D1 · data" not in labels  # old ZIP: no data
+    plt.close("all")
