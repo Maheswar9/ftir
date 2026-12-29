@@ -29,8 +29,11 @@ plus a **Compare spectra** tab and a **Help & Guide** tab.
   with columns and font size — for fits with many peaks.
 - **Baseline-corrected spectrum** (Pre-processing tab): PNG of the corrected view range, a 2-column TXT that loads
   back into the app, and a CSV with raw / smoothed / baseline / corrected. All three are also in the results ZIP.
-- **Compare spectra**: upload several files and plot them overlaid or stacked (as uploaded, smoothed or
+- **Compare spectra**: upload several files — **Excel (.xlsx/.xls) or CSV/TXT** — and plot them overlaid or stacked (as uploaded, smoothed or
   baseline-corrected with the sidebar method; optional normalisation). Downloads: PNG, long-format CSV, ZIP.
+  Excel layouts read automatically (all sheets): one day per file, one day per sheet, one wavenumber column
+  plus one column per day (header = day/date), or wavenumber/absorbance column pairs; metadata rows above the
+  numbers are skipped.
 - **Compare fits**: upload the results ZIPs of several days and overlay their total fits, data and chosen
   peaks (overlay or stacked), and plot each peak's area / area share / centre / FWHM over time. Set
   *Measured on* in the sidebar before saving each ZIP; older ZIPs work too (curves rebuilt from peaks.csv).

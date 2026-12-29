@@ -447,3 +447,53 @@ def test_saved_fits_roundtrip_old_and_new_zip_and_trend():
     labels = [t.get_text() for t in of.axes[0].get_legend().get_texts()]
     assert "D1 · total fit" in labels and "D2 · data" in labels and "D1 · data" not in labels  # old ZIP: no data
     plt.close("all")
+
+
+def test_read_spectra_file_excel_layouts_and_csv():
+    import datetime
+    import io
+    import pandas as pd
+    from ftir_deconv import load_spectrum
+    from ftir_deconv.compare import read_spectra_file
+    x = np.linspace(1950, 2300, 120)
+    ys = [np.exp(-0.5 * ((x - 2100 - 5 * i) / 30) ** 2) * (1 - 0.1 * i) for i in range(3)]
+
+    def xlsx(sheets):
+        b = io.BytesIO()
+        with pd.ExcelWriter(b, engine="openpyxl") as w:
+            for name, df, kw in sheets:
+                df.to_excel(w, sheet_name=name, **kw)
+        return b.getvalue()
+
+    # 1) one sheet: metadata rows, shared wavenumber column, one column per day (date headers)
+    wide = pd.DataFrame({"Wavenumber (cm-1)": x, datetime.datetime(2026, 12, 11): ys[0],
+                         datetime.datetime(2026, 12, 13): ys[1], "Day 5": ys[2]})
+    b = io.BytesIO()
+    with pd.ExcelWriter(b, engine="openpyxl") as w:
+        pd.DataFrame([["Instrument: FTIR-1"], ["Operator: QA"]]).to_excel(w, index=False, header=False)
+        wide.to_excel(w, index=False, startrow=3)
+    got = read_spectra_file(b.getvalue(), "days.xlsx")
+    assert [g[0] for g in got] == ["2026-12-11", "2026-12-13", "Day 5"]
+    assert np.allclose(got[1][1]["abs"].to_numpy(), ys[1]) and np.allclose(got[0][1]["wn"].to_numpy(), x)
+    # 2) one sheet per day, 2 columns each, generic headers -> sheet names
+    per = xlsx([(f"Day {i + 1}", pd.DataFrame({"wavenumber": x[::-1], "absorbance": ys[i][::-1]}), {"index": False})
+                for i in range(3)])
+    got = read_spectra_file(per, "per_sheet.xlsx")
+    assert [g[0] for g in got] == ["Day 1", "Day 2", "Day 3"]
+    assert got[0][1]["wn"].is_monotonic_increasing                      # sorted ascending
+    # 3) column pairs side by side (each day on its own wavenumber grid)
+    x2 = x + 0.7
+    pairs = xlsx([("data", pd.DataFrame({"wn A": x, "Run A": ys[0], "wn B": x2, "Run B": ys[1]}), {"index": False})])
+    got = read_spectra_file(pairs, "pairs.xlsx")
+    assert [g[0] for g in got] == ["Run A", "Run B"] and np.allclose(got[1][1]["wn"], x2)
+    got_forced = read_spectra_file(pairs, "pairs.xlsx", layout="shared")  # forced layout is respected
+    assert len(got_forced) == 3
+    # 4) a plain 2-column CSV reads exactly like load_spectrum; a wide CSV gives one spectrum per column
+    csv = "\n".join(f"{a},{b}" for a, b in zip(x, ys[0])).encode()
+    (lab, df), = read_spectra_file(csv, "sample_day1.csv")
+    assert lab == "sample_day1"
+    assert np.allclose(df.to_numpy(), load_spectrum(io.BytesIO(csv)).to_numpy())
+    wcsv = pd.DataFrame({"wn": x, "d1": ys[0], "d2": ys[1]}).to_csv(index=False).encode()
+    assert [g[0] for g in read_spectra_file(wcsv, "w.csv")] == ["d1", "d2"]
+    with pytest.raises(ValueError):
+        read_spectra_file(b"just,text\nno,numbers\n", "bad.csv")

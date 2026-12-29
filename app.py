@@ -38,7 +38,8 @@ from ftir_deconv import (ANCHOR_METHODS, LITERATURE_PRESETS, SIGMA_SIH_CM2, TABL
                          load_spectrum, model_selection, peaks_from_table, run_pipeline, smooth_savgol,
                          suggest_anchors)
 from ftir_deconv import TOUCHUP_MODES, suggest_touchups
-from ftir_deconv.compare import TREND_PARAMS, fit_curves_frame, load_saved_fit, peaks_long
+from ftir_deconv.compare import (TABLE_LAYOUTS, TREND_PARAMS, fit_curves_frame, load_saved_fit, peaks_long,
+                                 read_spectra_file)
 from ftir_deconv.plotting import (LEGEND_POSITIONS, compare_figure, fit_figure, fit_overlay_figure,
                                   interactive_baseline_figure, processing_figure, trend_figure,
                                   window_preview_figure)
@@ -461,20 +462,33 @@ with tab_cmp:
     st.markdown(section("Compare spectra", "Upload several spectra and plot them together — overlaid or stacked. "
                         "Plotting only: no deconvolution. Independent of the Analysis tab's upload."),
                 unsafe_allow_html=True)
-    cmp_files = st.file_uploader("Spectra (CSV/TXT: wavenumber, absorbance) — select several files",
-                                 type=["csv", "txt", "CSV", "TXT"], accept_multiple_files=True, key="cmp_up")
+    cmp_files = st.file_uploader("Spectra — Excel (.xlsx / .xls) or CSV / TXT. Select several files, or one "
+                                 "workbook holding several days.",
+                                 type=["csv", "txt", "xlsx", "xlsm", "xls", "CSV", "TXT", "XLSX", "XLS"],
+                                 accept_multiple_files=True, key="cmp_up")
+    with st.expander("How the columns are read (Excel / multi-column files)"):
+        cmp_layout = st.radio("Column layout", list(TABLE_LAYOUTS), format_func=TABLE_LAYOUTS.get, key="cmp_layout")
+        st.caption("Every sheet of a workbook is read. Accepted: one day per file (wavenumber, absorbance) · one day "
+                   "per sheet · one sheet with a wavenumber column and one absorbance column per day (header = day / "
+                   "date) · wavenumber/absorbance column pairs side by side. Text or metadata rows above the numbers "
+                   "are skipped; the last text row above the numbers is used as the column names.")
     if not cmp_files:
-        st.info("Select two or more files (Ctrl/Shift-click in the file dialog, or drag them in together). "
-                "Baseline-corrected TXT files saved from the Analysis tab load here directly.")
+        st.info("Select two or more files (Ctrl/Shift-click in the file dialog, or drag them in together), or one Excel "
+                "workbook with several days. Baseline-corrected TXT files saved from the Analysis tab load here directly.")
     else:
-        cmp_data, cmp_bad = [], []
+        cmp_data, cmp_bad = [], []                        # (label, source file, DataFrame wn/abs)
         for f in cmp_files:
             try:
-                cmp_data.append((f.name, load_spectrum(f)))
+                for lab, d in read_spectra_file(f.getvalue(), f.name, cmp_layout):
+                    cmp_data.append((lab, f.name, d))
             except Exception as e:  # noqa: BLE001
                 cmp_bad.append(f"{f.name}: {e}")
         for b in cmp_bad:
             st.warning("Skipped " + b)
+        _cnt = {}
+        for lab, _, _ in cmp_data:
+            _cnt[lab] = _cnt.get(lab, 0) + 1
+        cmp_data = [((f"{lab} · {_stem(src)}" if _cnt[lab] > 1 else lab), src, d) for lab, src, d in cmp_data]
         if cmp_data:
             g = st.columns([1.2, 1.6, 1.3])
             cmp_mode = g[0].radio("Layout", ["overlay", "stacked"], horizontal=True, key="cmp_mode",
@@ -487,8 +501,8 @@ with tab_cmp:
                                                    "minmax": "Scale to 0 – 1"}.get,
                                       help="Normalising removes thickness / concentration differences so band "
                                            "shapes and positions can be compared.")
-            _all_lo = min(float(d["wn"].min()) for _, d in cmp_data)
-            _all_hi = max(float(d["wn"].max()) for _, d in cmp_data)
+            _all_lo = min(float(d["wn"].min()) for _, _, d in cmp_data)
+            _all_hi = max(float(d["wn"].max()) for _, _, d in cmp_data)
             r = st.columns(2)
             c_lo = r[0].number_input("Plot from (cm⁻¹)", value=_all_lo, step=10.0, key="cmp_lo")
             c_hi = r[1].number_input("Plot to (cm⁻¹)", value=_all_hi, step=10.0, key="cmp_hi")
@@ -497,15 +511,16 @@ with tab_cmp:
                 st.caption(f"Baseline: **{BASELINES[baseline]}** with the sidebar settings, computed on the plotted range "
                            "for each spectrum. Manual touch-ups and pins belong to one spectrum, so they are not applied here.")
             # names / visibility
-            _names = [n for n, _ in cmp_data]
-            _tbl = st.data_editor(pd.DataFrame({"show": True, "label": [_stem(n) for n in _names], "file": _names}),
+            _names = [f"{src}|{lab}" for lab, src, _ in cmp_data]
+            _tbl = st.data_editor(pd.DataFrame({"show": True, "label": [lab for lab, _, _ in cmp_data],
+                                                "file": [src for _, src, _ in cmp_data]}),
                                   key="cmp_tbl_" + str(abs(hash(tuple(_names)))), hide_index=True, width="stretch",
                                   disabled=["file"],
                                   column_config={"show": st.column_config.CheckboxColumn("Show"),
                                                  "label": st.column_config.TextColumn("Legend label (editable)"),
                                                  "file": st.column_config.TextColumn("File")})
             spectra, cmp_err = [], []
-            for (name, d), (_, row) in zip(cmp_data, _tbl.iterrows()):
+            for (name, _src, d), (_, row) in zip(cmp_data, _tbl.iterrows()):
                 if not bool(row["show"]):
                     continue
                 try:
@@ -530,7 +545,7 @@ with tab_cmp:
                         y = y / (float(np.max(np.abs(y))) or 1.0)
                     elif cmp_norm == "minmax":
                         y = (y - y.min()) / (float(np.ptp(y)) or 1.0)
-                    spectra.append((str(row["label"] or _stem(name)), x, y))
+                    spectra.append((str(row["label"] or name), x, y))
                 except Exception as e:  # noqa: BLE001
                     cmp_err.append(f"{name}: {e}")
             for e in cmp_err:

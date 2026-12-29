@@ -17,6 +17,12 @@ def render_help() -> None:
 6. Read the **Fit & quantification** tab. Tick or untick curves in *Show on plot*, then download the PNG/CSV.
 7. Press **Run model selection** to test whether every peak is really needed.
 
+**Plotting days together from Excel (Compare spectra tab)**
+Upload one workbook or several files (Excel or CSV). Accepted: one day per file · one day per sheet · a wavenumber
+column with one absorbance column per day (the header — e.g. the date — becomes the label) · wavenumber/absorbance
+column pairs. Choose overlay or stacked; edit labels in the table. Change the layout under *How the columns are read*
+if the automatic choice is wrong.
+
 **Comparing days (Compare fits tab)**
 1. For each day's spectrum, set **Measured on** in the sidebar, analyse it with the *same* settings and peak table,
    then save **Download everything** (the ZIP name carries the date).
